@@ -339,8 +339,21 @@ export function App() {
   async function handleRetryJob(target: JobStatus) {
     setError("");
     setNotice("");
+    setSubmitting(true);
     try {
-      const next = await retryJob(target.id, apiKey);
+      const useCurrentThresholds = job?.id === target.id && target.run_mode === "llm_only";
+      const lower = useCurrentThresholds ? llmMinScore : target.llm_min_score;
+      const upper = useCurrentThresholds ? llmMaxScore : target.llm_max_score;
+      if (target.run_mode === "llm_only" &&
+        (!Number.isFinite(lower) || !Number.isFinite(upper) || lower < -1 || upper > 1 || lower >= upper)) {
+        setError("Enter valid thresholds between -1 and 1, with lower below upper.");
+        return;
+      }
+      const next = await retryJob(
+        target.id,
+        apiKey,
+        target.run_mode === "llm_only" ? {lower, upper} : undefined
+      );
       applyJobSettings(next);
       rememberJob(next);
       updateJobList(next);
@@ -348,6 +361,8 @@ export function App() {
       setNotice("Task restarted from its original input and settings.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not retry task");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -383,6 +398,7 @@ export function App() {
   }
 
   const visibleJobs = jobs.slice(0, 20);
+  const canRetryCurrent = job?.status === "interrupted" || job?.status === "failed" || job?.status === "cancelled";
   const jobEnd = job && (job.status === "queued" || job.status === "running")
     ? clock
     : job ? new Date(job.updated_at).getTime() : clock;
@@ -628,12 +644,17 @@ export function App() {
 
             <div className="actions">
               <button type="button" className="secondary" disabled={isActive || runMode !== "llm_only"} onClick={saveCalibration}>Confirm &amp; Save Thresholds</button>
-              <button type="submit" form="screening-form" className="primary" disabled={submitting || isActive}>
+              <button type="submit" form="screening-form" className="primary" disabled={submitting || isActive || !file}>
                 {submitting ? "Creating..." : "Start Processing"}
               </button>
               <button type="button" className="secondary" onClick={handleCancel} disabled={!isActive}>
                 Cancel Task
               </button>
+              {job && canRetryCurrent && submittedMode === "llm_only" && (
+                <button type="button" className="primary" disabled={submitting || isActive} onClick={() => handleRetryJob(job)}>
+                  Retry Step 2
+                </button>
+              )}
               {job?.download_ready && (
                 <a className="download" href={downloadUrl(job.id)}>
                   Download Results

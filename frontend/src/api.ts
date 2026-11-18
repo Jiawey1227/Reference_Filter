@@ -72,9 +72,17 @@ export async function deleteJob(jobId: string): Promise<{deleted: boolean}> {
   return response.json();
 }
 
-export async function retryJob(jobId: string, apiKey = ""): Promise<JobStatus> {
+export async function retryJob(
+  jobId: string,
+  apiKey = "",
+  thresholds?: {lower: number; upper: number}
+): Promise<JobStatus> {
   const form = new FormData();
   if (apiKey.trim()) form.append("api_key", apiKey);
+  if (thresholds) {
+    form.append("lower", String(thresholds.lower));
+    form.append("upper", String(thresholds.upper));
+  }
   const response = await fetch(`${API_BASE}/api/jobs/${jobId}/retry`, {
     method: "POST",
     body: form

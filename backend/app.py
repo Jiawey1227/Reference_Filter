@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -200,12 +201,26 @@ def get_job(job_id: str):
 
 
 @app.post("/api/jobs/{job_id}/retry")
-def retry_job(job_id: str, api_key: Annotated[str, Form()] = ""):
+def retry_job(
+    job_id: str,
+    api_key: Annotated[str, Form()] = "",
+    lower: Annotated[Optional[float], Form()] = None,
+    upper: Annotated[Optional[float], Form()] = None,
+):
     source = job_manager.get(job_id)
     if not source:
         raise HTTPException(status_code=404, detail="Task not found")
     if not source.input_path.exists():
         raise HTTPException(status_code=409, detail="The original input file is no longer available")
+    if (lower is None) != (upper is None):
+        raise HTTPException(status_code=400, detail="Provide both lower and upper thresholds")
+    retry_lower = source.llm_min_score if lower is None else lower
+    retry_upper = source.llm_max_score if upper is None else upper
+    if source.run_mode == "llm_only":
+        try:
+            validate_settings(retry_lower, retry_upper)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     clean_key = source.api_key or resolve_key(api_key)
     with source.input_path.open("rb") as source_file:
         try:
@@ -217,8 +232,8 @@ def retry_job(job_id: str, api_key: Annotated[str, Form()] = ""):
                 run_mode=source.run_mode,
                 batch_size=source.batch_size,
                 delay=source.delay,
-                llm_min_score=source.llm_min_score,
-                llm_max_score=source.llm_max_score,
+                llm_min_score=retry_lower,
+                llm_max_score=retry_upper,
                 llm_batch_size=source.llm_batch_size,
                 llm_delay=source.llm_delay,
                 affiliation_enabled=source.affiliation_enabled,

@@ -193,6 +193,50 @@ class BackendApiTests(unittest.TestCase):
             self.assertEqual(deleted.status_code, 200)
             self.assertEqual(self.client.get(f"/api/jobs/{job_id}").status_code, 404)
 
+    def test_retry_llm_only_accepts_new_thresholds(self):
+        input_path = Path(self.tmp.name) / "scores.xlsx"
+        input_path.write_bytes(xlsx_bytes())
+        source = SimpleNamespace(
+            id="source",
+            status="cancelled",
+            run_mode="llm_only",
+            input_path=input_path,
+            output_path=Path(self.tmp.name) / "result.xlsx",
+            api_key="original-key",
+            topic="original scope",
+            batch_size=100,
+            delay=0,
+            llm_min_score=0.25,
+            llm_max_score=0.35,
+            llm_batch_size=50,
+            llm_delay=0,
+            affiliation_enabled=False,
+            affiliation_keywords="",
+        )
+
+        def create(**kwargs):
+            self.assertEqual(kwargs["llm_min_score"], 0.1)
+            self.assertEqual(kwargs["llm_max_score"], 0.5)
+            return SimpleNamespace(public=lambda: {"id": "retried"})
+
+        with patch.object(job_manager, "get", return_value=source), patch.object(job_manager, "create_job", side_effect=create):
+            response = self.client.post(
+                "/api/jobs/source/retry",
+                data={"lower": "0.1", "upper": "0.5"},
+            )
+            missing_upper = self.client.post(
+                "/api/jobs/source/retry",
+                data={"lower": "0.1"},
+            )
+            invalid_range = self.client.post(
+                "/api/jobs/source/retry",
+                data={"lower": "0.5", "upper": "0.2"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(missing_upper.status_code, 400)
+        self.assertEqual(invalid_range.status_code, 400)
+
     def test_end_to_end_score_review_and_download(self):
         def fake_score(**kwargs):
             output = Path(kwargs["output_file"])
