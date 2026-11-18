@@ -4,14 +4,30 @@ import {
   continueJob,
   credentialAction,
   createJob,
+  deleteJob,
   downloadUrl,
   getJob,
   JobStatus,
+  listJobs,
+  retryJob,
   testApiKey
 } from "./api";
 
 const PROFILE_KEY = "author-screening-calibration-v1";
+const JOB_SESSION_KEY = "author-screening-job-session-v1";
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 type Calibration = { topic: string; lower: number; upper: number };
+type JobSession = {
+  id: string;
+  runMode: string;
+  submittedMode: string;
+  scoredTopic: string;
+  topic: string;
+  lower: number;
+  upper: number;
+  affiliationEnabled: boolean;
+  affiliationKeywords: string;
+};
 function readCalibration(): Calibration | null {
   try {
     const value = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
@@ -19,6 +35,41 @@ function readCalibration(): Calibration | null {
       Number.isFinite(value.lower) && Number.isFinite(value.upper) &&
       value.lower >= -1 && value.upper <= 1 && value.lower < value.upper ? value : null;
   } catch { return null; }
+}
+function readJobSession(): JobSession | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(JOB_SESSION_KEY) || "null");
+    return value && typeof value.id === "string" && value.id.trim() &&
+      typeof value.runMode === "string" && typeof value.submittedMode === "string" &&
+      typeof value.scoredTopic === "string" && typeof value.topic === "string" &&
+      Number.isFinite(value.lower) && Number.isFinite(value.upper) &&
+      typeof value.affiliationEnabled === "boolean" &&
+      typeof value.affiliationKeywords === "string" ? value : null;
+  } catch { return null; }
+}
+function saveJobSession(value: JobSession) {
+  try {
+    localStorage.setItem(JOB_SESSION_KEY, JSON.stringify(value));
+    return true;
+  } catch { return false; }
+}
+function clearJobSession() {
+  try { localStorage.removeItem(JOB_SESSION_KEY); } catch { /* Browser storage is optional. */ }
+}
+function formatTimestamp(value: string) {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+function formatDuration(start: string, end: number) {
+  const started = new Date(start).getTime();
+  if (!Number.isFinite(started) || !Number.isFinite(end)) return "Unknown";
+  const seconds = Math.max(0, Math.floor((end - started) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m ${remainder}s`;
+  return `${remainder}s`;
 }
 const RUN_MODES = [
   { value: "embedding_only", label: "1. Generate Scores for Calibration" },
@@ -57,6 +108,8 @@ export function App() {
   const [affiliationKeywords, setAffiliationKeywords] = useState("");
   const [topic, setTopic] = useState(calibration?.topic ?? "");
   const [job, setJob] = useState<JobStatus | null>(null);
+  const [jobs, setJobs] = useState<JobStatus[]>([]);
+  const [clock, setClock] = useState(Date.now());
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [testing, setTesting] = useState(false);
@@ -64,6 +117,67 @@ export function App() {
 
   const [submittedMode, setSubmittedMode] = useState("");
   const [scoredTopic, setScoredTopic] = useState("");
+
+  function applyJobSettings(next: JobStatus) {
+    setJob(next);
+    setRunMode(next.run_mode);
+    setSubmittedMode(next.run_mode);
+    setScoredTopic(next.topic);
+    setTopic(next.topic);
+    setLlmMinScore(next.llm_min_score);
+    setLlmMaxScore(next.llm_max_score);
+    setAffiliationEnabled(next.affiliation_enabled);
+    setAffiliationKeywords(next.affiliation_keywords);
+  }
+
+  function rememberJob(next: JobStatus) {
+    return saveJobSession({
+      id: next.id,
+      runMode: next.run_mode,
+      submittedMode: next.run_mode,
+      scoredTopic: next.topic,
+      topic: next.topic,
+      lower: next.llm_min_score,
+      upper: next.llm_max_score,
+      affiliationEnabled: next.affiliation_enabled,
+      affiliationKeywords: next.affiliation_keywords
+    });
+  }
+
+  function updateJobList(next: JobStatus) {
+    setJobs(current => [next, ...current.filter(item => item.id !== next.id)]
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at)));
+  }
+
+  async function refreshJobs() {
+    const items = await listJobs();
+    setJobs(items);
+    return items;
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    refreshJobs().then(items => {
+      if (cancelled) return;
+      const stored = readJobSession();
+      const selected = stored ? items.find(item => item.id === stored.id) : null;
+      if (selected) {
+        applyJobSettings(selected);
+        rememberJob(selected);
+        setNotice("Task restored after page reload.");
+      } else if (stored) {
+        clearJobSession();
+      }
+    }).catch((err) => {
+      if (!cancelled) setError(err instanceof Error ? err.message : "Could not load tasks");
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   function saveCalibration() {
     if (!topic.trim() || !Number.isFinite(llmMinScore) || !Number.isFinite(llmMaxScore) || llmMinScore < -1 || llmMaxScore > 1 || llmMinScore >= llmMaxScore) {
@@ -89,15 +203,16 @@ export function App() {
     setError("");
     try {
       const next = await continueJob(job.id, llmMinScore, llmMaxScore);
-      setJob(next);
-      setRunMode("llm_only");
-      setSubmittedMode("llm_only");
-      setTopic(scoredTopic);
+      applyJobSettings(next);
+      const sessionSaved = rememberJob(next);
+      updateJobList(next);
       const value = {topic: scoredTopic, lower: llmMinScore, upper: llmMaxScore};
       try {
         localStorage.setItem(PROFILE_KEY, JSON.stringify(value));
         setCalibration(value);
-        setNotice("AI review started using the previous scores. Thresholds saved for this scope.");
+        setNotice(sessionSaved
+          ? "AI review started using the previous scores. Thresholds saved for this scope."
+          : "AI review started, but this task cannot be restored after a page reload.");
       } catch { setNotice("AI review started. Browser storage is unavailable; thresholds were not saved."); }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start AI review");
@@ -109,7 +224,13 @@ export function App() {
   useEffect(() => {
     if (!job || !isActive) return;
     const timer = window.setInterval(() => {
-      getJob(job.id).then(setJob).catch((err) => setError(err.message));
+      getJob(job.id).then(next => {
+        setJob(next);
+        updateJobList(next);
+        if (next.status !== "queued" && next.status !== "running") {
+          refreshJobs().catch(() => undefined);
+        }
+      }).catch((err) => setError(err.message));
     }, 1200);
     return () => window.clearInterval(timer);
   }, [job, isActive]);
@@ -118,7 +239,7 @@ export function App() {
     if (!job) return "idle";
     if (job.status === "completed") return "success";
     if (job.status === "failed") return "danger";
-    if (job.status === "cancelled") return "warning";
+    if (job.status === "cancelled" || job.status === "interrupted") return "warning";
     return "active";
   }, [job]);
 
@@ -144,6 +265,14 @@ export function App() {
       setError("Please select an Excel file");
       return;
     }
+    if (!file.name.toLowerCase().endsWith(".xlsx")) {
+      setError("Only .xlsx files are supported");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError("Excel file exceeds the 50 MB limit");
+      return;
+    }
     if (!Number.isFinite(llmMinScore) || !Number.isFinite(llmMaxScore) || llmMinScore < -1 || llmMaxScore > 1 || llmMinScore >= llmMaxScore) {
       setError("Thresholds must be between -1 and 1, with the lower threshold below the upper threshold");
       return;
@@ -165,10 +294,21 @@ export function App() {
     setSubmitting(true);
     try {
       const created = await createJob(form);
-      setJob(created);
-      setScoredTopic(topic);
-      setSubmittedMode(runMode);
-      setNotice("Task created");
+      applyJobSettings(created);
+      const sessionSaved = saveJobSession({
+        id: created.id,
+        runMode: created.run_mode,
+        submittedMode: created.run_mode,
+        scoredTopic: created.topic,
+        topic: created.topic,
+        lower: created.llm_min_score,
+        upper: created.llm_max_score,
+        affiliationEnabled: created.affiliation_enabled,
+        affiliationKeywords: created.affiliation_keywords
+      });
+      updateJobList(created);
+      refreshJobs().catch(() => undefined);
+      setNotice(sessionSaved ? "Task created" : "Task created, but it cannot be restored after a page reload.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create task");
     } finally {
@@ -180,12 +320,73 @@ export function App() {
     if (!job) return;
     setError("");
     try {
-      setJob(await cancelJob(job.id));
+      const next = await cancelJob(job.id);
+      setJob(next);
+      updateJobList(next);
       setNotice("Cancellation requested");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel task");
     }
   }
+
+  function handleSelectJob(next: JobStatus) {
+    applyJobSettings(next);
+    rememberJob(next);
+    setNotice(`Selected task ${next.id.slice(0, 8)}`);
+    setError("");
+  }
+
+  async function handleRetryJob(target: JobStatus) {
+    setError("");
+    setNotice("");
+    try {
+      const next = await retryJob(target.id, apiKey);
+      applyJobSettings(next);
+      rememberJob(next);
+      updateJobList(next);
+      refreshJobs().catch(() => undefined);
+      setNotice("Task restarted from its original input and settings.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not retry task");
+    }
+  }
+
+  async function handleDeleteJob(target: JobStatus) {
+    setError("");
+    try {
+      await deleteJob(target.id);
+      if (job?.id === target.id) {
+        setJob(null);
+        clearJobSession();
+      }
+      await refreshJobs();
+      setNotice(`Deleted task ${target.id.slice(0, 8)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete task");
+    }
+  }
+
+  async function handleDeleteFinishedJobs() {
+    setError("");
+    try {
+      const finished = jobs.filter(item => item.status !== "queued" && item.status !== "running");
+      for (const item of finished) await deleteJob(item.id);
+      if (job && finished.some(item => item.id === job.id)) {
+        setJob(null);
+        clearJobSession();
+      }
+      await refreshJobs();
+      setNotice(`Deleted ${finished.length} finished task${finished.length === 1 ? "" : "s"}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete finished tasks");
+    }
+  }
+
+  const visibleJobs = jobs.slice(0, 20);
+  const jobEnd = job && (job.status === "queued" || job.status === "running")
+    ? clock
+    : job ? new Date(job.updated_at).getTime() : clock;
+  const elapsed = job ? formatDuration(job.created_at, jobEnd) : "";
 
   return (
     <main className="app">
@@ -193,7 +394,7 @@ export function App() {
         <header className="topbar">
           <div>
             <h1>Author Scope Screening</h1>
-            <p>Upload an author list to screen research records against your scope.</p>
+            <p>Upload an author list to screen research records against your scope. Local preview v0.1.0.</p>
           </div>
           <div className={`status-pill ${statusTone}`}>
             {job ? job.status : "ready"}
@@ -246,10 +447,26 @@ export function App() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".xlsx,.xls"
+                  accept=".xlsx"
                   hidden
                   aria-label="Choose an Excel file"
-                  onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+                  onChange={(event) => {
+                    const selected = event.target.files?.[0] ?? null;
+                    if (selected && !selected.name.toLowerCase().endsWith(".xlsx")) {
+                      setError("Only .xlsx files are supported");
+                      setFile(null);
+                      event.target.value = "";
+                      return;
+                    }
+                    if (selected && selected.size > MAX_UPLOAD_BYTES) {
+                      setError("Excel file exceeds the 50 MB limit");
+                      setFile(null);
+                      event.target.value = "";
+                      return;
+                    }
+                    setError("");
+                    setFile(selected);
+                  }}
                   disabled={isActive}
                 />
                 <div className="file-picker">
@@ -263,7 +480,7 @@ export function App() {
                 </div>
               </div>
 
-              <p>Email and Article are required. Email identifies the scholar; Name is optional. Keywords and Abstract provide research context; Affiliation supports optional keyword highlighting. Country, H Index, and citations do not affect screening.</p>
+              <p>Email and Article are required. Email identifies the scholar; Name is optional. Keywords and Abstract provide research context; Affiliation supports optional keyword highlighting. Use .xlsx files up to 50 MB and 50,000 records. Country, H Index, and citations do not affect screening.</p>
               <div className="mode-row" role="radiogroup" aria-label="Run Mode">
                 {RUN_MODES.map((mode) => (
                   <label className="mode-option" key={mode.value}>
@@ -281,7 +498,7 @@ export function App() {
               </div>
             </section>
 
-            <section className="field-group two-col">
+            <section className={`field-group two-col${runMode === "llm_only" ? "" : " is-locked"}`} aria-disabled={runMode !== "llm_only"}>
               <label>
                 <span>Out-of-scope Threshold (Lower)</span>
                 <input
@@ -289,7 +506,7 @@ export function App() {
                   step={0.01}
                   value={llmMinScore}
                   onChange={(event) => setLlmMinScore(Number(event.target.value))}
-                  disabled={isActive}
+                  disabled={isActive || runMode !== "llm_only"}
                 />
               </label>
               <label>
@@ -299,9 +516,16 @@ export function App() {
                   step={0.01}
                   value={llmMaxScore}
                   onChange={(event) => setLlmMaxScore(Number(event.target.value))}
-                  disabled={isActive}
+                  disabled={isActive || runMode !== "llm_only"}
                 />
               </label>
+              <p className="threshold-note">
+                {runMode === "llm_only"
+                  ? "Find one nearly unrelated record and use its score as the upper threshold. Find one clearly unrelated record and use its score as the lower threshold. Scores between those two are the middle range and go to AI review."
+                  : runMode === "full"
+                    ? "This step reuses the saved range. Choose step 2 to change it."
+                    : "Not used in this step. Generate scores first, then set the range in step 2 by comparing records you already know."}
+              </p>
             </section>
 
             <section className="field-group">
@@ -313,12 +537,18 @@ export function App() {
                   disabled={isActive}
                   required
                   rows={7}
+                  placeholder="This Special Issue focuses on …, including …. Studies on … are outside the intended scope."
                 />
+                <small>
+                  {runMode === "llm_only"
+                    ? "When the uploaded workbook contains a Settings sheet, its saved research scope is used for AI review."
+                    : "No fixed format is required. Write ordinary text covering the Special Issue focus, the research areas it includes, and any clear boundaries. A short paragraph is more useful than a single broad label such as “medicine.” Do not enter one keyword per line; that format is only for affiliation keywords."}
+                </small>
               </label>
             </section>
 
             <section className="field-group">
-              <p>Scores at or below the lower threshold are out of scope; scores at or above the upper threshold are in scope. Records between the thresholds receive AI review. Scores are not probabilities; calibrate thresholds using reviewed samples. Generate Scores Only does not produce a final scope decision.</p>
+              <p>Scores at or below the lower threshold are out of scope; scores at or above the upper threshold are in scope. Records between the thresholds receive AI review. A score is a similarity, not a probability. Generate Scores Only does not produce a final scope decision.</p>
               <label className="mode-option">
                 <input type="checkbox" checked={affiliationEnabled} onChange={(event) => setAffiliationEnabled(event.target.checked)} disabled={isActive} />
                 <span>Highlight Matching Affiliations</span>
@@ -342,6 +572,16 @@ export function App() {
                 <span>{job?.message ?? "Ready to start"}</span>
                 <strong>{job ? `${job.progress}%` : "0%"}</strong>
               </div>
+              {job && (
+                <dl className="status-detail">
+                  <div><dt>Last updated</dt><dd>{formatTimestamp(job.updated_at)}</dd></div>
+                  <div><dt>Elapsed</dt><dd>{elapsed}</dd></div>
+                  <div><dt>Source file</dt><dd>{job.input_name}</dd></div>
+                </dl>
+              )}
+              {job?.cancel_requested && isActive && (
+                <p className="notice">Cancellation requested. Waiting for the current API call to finish.</p>
+              )}
               {notice && <p className="notice">{notice}</p>}
               {(error || job?.error) && <p className="error">{error || job?.error}</p>}
             </section>
@@ -354,8 +594,40 @@ export function App() {
                 ))}
               </div>
             </section>
+
+            <section className="task-list-block">
+              <div className="section-head">
+                <h2>Recent Tasks</h2>
+                <button type="button" className="secondary" onClick={handleDeleteFinishedJobs} disabled={!jobs.some(item => item.status !== "queued" && item.status !== "running")}>
+                  Delete Finished
+                </button>
+              </div>
+              <div className="task-list">
+                {visibleJobs.length === 0 && <p className="empty-state">No saved tasks.</p>}
+                {visibleJobs.map(item => {
+                  const active = item.status === "queued" || item.status === "running";
+                  const canRetry = item.status === "interrupted" || item.status === "failed" || item.status === "cancelled";
+                  return (
+                    <div className={`task-row${job?.id === item.id ? " selected" : ""}`} key={item.id}>
+                      <button type="button" className="task-select" onClick={() => handleSelectJob(item)}>
+                        <span className="task-topic">{item.topic || "Untitled task"}</span>
+                        <span className="task-meta">
+                          <span className={`task-status ${item.status}`}>{item.status}</span>
+                          {formatTimestamp(item.updated_at)}
+                        </span>
+                      </button>
+                      <div className="task-actions">
+                        {canRetry && <button type="button" className="secondary" onClick={() => handleRetryJob(item)}>Retry</button>}
+                        <button type="button" className="secondary" onClick={() => handleDeleteJob(item)} disabled={active}>Delete</button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
             <div className="actions">
-              <button type="button" className="secondary" disabled={isActive} onClick={saveCalibration}>Confirm &amp; Save Thresholds</button>
+              <button type="button" className="secondary" disabled={isActive || runMode !== "llm_only"} onClick={saveCalibration}>Confirm &amp; Save Thresholds</button>
               <button type="submit" form="screening-form" className="primary" disabled={submitting || isActive}>
                 {submitting ? "Creating..." : "Start Processing"}
               </button>

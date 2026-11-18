@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from fastapi.staticfiles import StaticFiles
 from typing_extensions import Annotated
 
 from main import AuthenticationError, APIConnectionError, APIError, normalize_api_key, validate_qwen_connection
 
 from screening import validate_settings
 from . import credentials
-from .config import PROVIDER_INFO
-from .jobs import ACTIVE_STATUSES, job_manager
+from .config import MAX_UPLOAD_BYTES, PROVIDER_INFO
+from .jobs import ACTIVE_STATUSES, JobBusyError, job_manager
 
 
 app = FastAPI(title="AI Literature Scoring Web API")
@@ -109,6 +112,10 @@ def create_job(
     affiliation_enabled: Annotated[bool, Form()] = False,
     affiliation_keywords: Annotated[str, Form()] = "",
 ):
+    if Path(file.filename or "").suffix.lower() != ".xlsx":
+        raise HTTPException(status_code=400, detail="Only .xlsx files are supported")
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Excel file exceeds the 50 MB limit")
     clean_key = resolve_key(api_key)
     if not clean_key:
         raise HTTPException(status_code=400, detail="API Key is required")
@@ -121,21 +128,28 @@ def create_job(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
-    job = job_manager.create_job(
-        upload_file=file.file,
-        filename=file.filename or "input.xlsx",
-        api_key=clean_key,
-        topic=topic.strip(),
-        run_mode=run_mode,
-        batch_size=100,
-        delay=0.0,
-        llm_min_score=llm_min_score,
-        llm_max_score=llm_max_score,
-        llm_batch_size=50,
-        llm_delay=0.0,
-        affiliation_enabled=affiliation_enabled,
-        affiliation_keywords=affiliation_keywords,
-    )
+    try:
+        job = job_manager.create_job(
+            upload_file=file.file,
+            filename=file.filename or "input.xlsx",
+            api_key=clean_key,
+            topic=topic.strip(),
+            run_mode=run_mode,
+            batch_size=100,
+            delay=0.0,
+            llm_min_score=llm_min_score,
+            llm_max_score=llm_max_score,
+            llm_batch_size=50,
+            llm_delay=0.0,
+            affiliation_enabled=affiliation_enabled,
+            affiliation_keywords=affiliation_keywords,
+        )
+    except JobBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not read the Excel file: {exc}") from None
     return job.public()
 
 
@@ -155,16 +169,26 @@ def continue_job(job_id: str, payload: ContinuePayload):
         validate_settings(payload.lower, payload.upper)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    api_key = source.api_key or resolve_key("")
     with source.output_path.open("rb") as scored_file:
-        job = job_manager.create_job(
-            upload_file=scored_file, filename="scores.xlsx", api_key=source.api_key,
-            topic=source.topic, run_mode="llm_only", batch_size=100, delay=0.0,
-            llm_min_score=payload.lower, llm_max_score=payload.upper,
-            llm_batch_size=50, llm_delay=0.0,
-            affiliation_enabled=source.affiliation_enabled,
-            affiliation_keywords=source.affiliation_keywords,
-        )
+        try:
+            job = job_manager.create_job(
+                upload_file=scored_file, filename="scores.xlsx", api_key=api_key,
+                topic=source.topic, run_mode="llm_only", batch_size=100, delay=0.0,
+                llm_min_score=payload.lower, llm_max_score=payload.upper,
+                llm_batch_size=50, llm_delay=0.0,
+                affiliation_enabled=source.affiliation_enabled,
+                affiliation_keywords=source.affiliation_keywords,
+                source_job_id=source.id,
+            )
+        except JobBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
     return job.public()
+
+
+@app.get("/api/jobs")
+def list_jobs():
+    return [job.public() for job in job_manager.list()]
 
 
 @app.get("/api/jobs/{job_id}")
@@ -173,6 +197,50 @@ def get_job(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return job.public()
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str, api_key: Annotated[str, Form()] = ""):
+    source = job_manager.get(job_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if not source.input_path.exists():
+        raise HTTPException(status_code=409, detail="The original input file is no longer available")
+    clean_key = source.api_key or resolve_key(api_key)
+    with source.input_path.open("rb") as source_file:
+        try:
+            job = job_manager.create_job(
+                upload_file=source_file,
+                filename="input.xlsx",
+                api_key=clean_key,
+                topic=source.topic,
+                run_mode=source.run_mode,
+                batch_size=source.batch_size,
+                delay=source.delay,
+                llm_min_score=source.llm_min_score,
+                llm_max_score=source.llm_max_score,
+                llm_batch_size=source.llm_batch_size,
+                llm_delay=source.llm_delay,
+                affiliation_enabled=source.affiliation_enabled,
+                affiliation_keywords=source.affiliation_keywords,
+                source_job_id=source.id,
+            )
+        except JobBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+    return job.public()
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str):
+    try:
+        deleted = job_manager.delete(job_id)
+    except JobBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {"deleted": True}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -197,3 +265,17 @@ def download_job(job_id: str):
         filename=f"{job_id}_result.xlsx",
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+
+
+DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+if DIST_DIR.joinpath("index.html").exists():
+    app.mount("/assets", StaticFiles(directory=DIST_DIR / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def serve_frontend(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = (DIST_DIR / path).resolve()
+        if DIST_DIR.resolve() in candidate.parents and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(DIST_DIR / "index.html")

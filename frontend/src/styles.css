@@ -192,6 +192,17 @@ textarea {
   margin: 0;
 }
 
+.two-col.is-locked label span {
+  color: #8a938c;
+}
+
+.threshold-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #6d766f;
+  font-size: 13px;
+}
+
 .mode-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -322,6 +333,124 @@ dd {
   color: #17201b;
 }
 
+.status-detail {
+  margin-top: 12px;
+}
+
+.status-detail div {
+  padding-bottom: 7px;
+}
+
+.log-block {
+  padding-bottom: 18px;
+  border-bottom: 1px solid #e5e9e1;
+  margin-bottom: 18px;
+}
+
+.task-list-block {
+  border-bottom: 1px solid #e5e9e1;
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+}
+
+.task-list {
+  display: grid;
+  gap: 8px;
+  max-height: 330px;
+  overflow: auto;
+}
+
+.task-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  border: 1px solid #dbe1d7;
+  border-radius: 8px;
+  background: #fbfcfa;
+  padding: 8px;
+}
+
+.task-row.selected {
+  border-color: #7ca88c;
+  box-shadow: 0 0 0 2px rgba(93, 143, 114, 0.14);
+}
+
+.task-select {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  border: 0;
+  padding: 2px;
+  background: transparent;
+  color: #17201b;
+  text-align: left;
+}
+
+.task-topic {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.task-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #667067;
+  font-size: 12px;
+}
+
+.task-status {
+  border-radius: 6px;
+  background: #e8ece5;
+  padding: 2px 6px;
+  color: #475148;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.task-status.completed {
+  background: #dcefe5;
+  color: #146341;
+}
+
+.task-status.failed {
+  background: #fff1ef;
+  color: #8e2d25;
+}
+
+.task-status.running,
+.task-status.queued {
+  background: #e3f2f6;
+  color: #194f65;
+}
+
+.task-status.interrupted,
+.task-status.cancelled {
+  background: #fff4d2;
+  color: #73510a;
+}
+
+.task-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-actions button {
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 12px;
+}
+
+.empty-state {
+  margin: 0;
+  color: #6d766f;
+  font-size: 13px;
+}
+
 .notice,
 .error {
   margin: 12px 0 0;
@@ -389,9 +518,14 @@ dd {
 
   .section-head,
   .actions,
-  dl div {
+  dl div,
+  .task-row {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .task-row {
+    grid-template-columns: 1fr;
   }
 
   dd {

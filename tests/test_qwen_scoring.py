@@ -85,6 +85,41 @@ class QwenScoringTests(unittest.TestCase):
                 all(model == main.QWEN_EMBEDDING_MODEL for model, _ in fake_client.embeddings.calls)
             )
 
+    def test_llm_only_uses_scope_saved_in_workbook(self):
+        fake_client = FakeClient()
+        saved_scope = "Special Issue Title:\nAI in medicine\n\nScope Summary:\nClinical AI"
+        entered_scope = "A different scope entered in the target box"
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = os.path.join(tmp, "scores.xlsx")
+            output_path = os.path.join(tmp, "output.xlsx")
+            with pd.ExcelWriter(input_path, engine="openpyxl") as writer:
+                pd.DataFrame({"Email": ["A"], "Article": ["paper"], "score": [0.3]}).to_excel(
+                    writer, sheet_name="Results", index=False
+                )
+                pd.DataFrame(
+                    [("screening_topic", saved_scope)],
+                    columns=["Setting", "Value"],
+                ).to_excel(writer, sheet_name="Settings", index=False)
+
+            with patch("main.make_openai_client", return_value=fake_client):
+                result = main.qwen_ai_score_ref_column(
+                    input_file=input_path,
+                    output_file=output_path,
+                    api_key="test-key",
+                    topic=entered_scope,
+                    cache_file=os.path.join(tmp, "cache.pkl"),
+                    llm_only=True,
+                )
+
+            self.assertEqual(result, output_path)
+            output_settings = pd.read_excel(output_path, sheet_name="Settings")
+            self.assertEqual(
+                output_settings.loc[
+                    output_settings["Setting"] == "screening_topic", "Value"
+                ].iloc[0],
+                saved_scope,
+            )
+
     def test_full_and_llm_only_modes_emit_expected_columns(self):
         fake_client = FakeClient()
         messages = []
@@ -128,7 +163,11 @@ class QwenScoringTests(unittest.TestCase):
                 self.assertEqual(workbook.sheet_names, ["Results", "Details", "Settings"])
             self.assertEqual(pd.read_excel(full_output, sheet_name="Details").result_row.tolist(), [2, 3])
             self.assertEqual(result, full_output)
-            self.assertEqual(pd.read_excel(llm_output).final_decision.tolist(), ["不符合范围", "需人工复核", "符合筛选条件"])
+            self.assertEqual(pd.read_excel(llm_output).final_decision.tolist(), ["out of scope", "need manual check", "in scope"])
+            self.assertEqual(
+                pd.read_excel(llm_output, sheet_name="Details").scope_confidence.tolist(),
+                ["judged by score", "low", "judged by score"],
+            )
             self.assertTrue(expected_columns.issubset(pd.read_excel(full_output).columns))
             self.assertTrue(expected_columns.issubset(pd.read_excel(llm_output).columns))
 

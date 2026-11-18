@@ -35,14 +35,15 @@ class AuthorScreeningTests(unittest.TestCase):
         self.assertEqual(prepare_research(frame), expected)
 
     def test_affiliation_matrix_and_row_independence(self):
-        frame = pd.DataFrame({'Article': ['same'] * 6, 'Affiliation': ['CARDIOLOGY', 'Other', None, 'cardiology', 'cardiology', 'cardiology'], 'scope_decision': ['in_scope_by_score'] * 3 + ['out_of_scope', 'uncertain', 'embedding_only'], 'scope_confidence': ['not_checked'] * 3 + ['high', 'low', 'not_checked'], 'exclude': [False] * 3 + [True, False, False]})
+        frame = pd.DataFrame({'Article': ['same'] * 6, 'Affiliation': ['CARDIOLOGY', 'Other', None, 'cardiology', 'cardiology', 'cardiology'], 'scope_decision': ['in_scope_by_score'] * 3 + ['out_of_scope', 'uncertain', 'embedding_only'], 'scope_confidence': ['judged by score'] * 3 + ['high', 'low', 'judged by score'], 'exclude': [False] * 3 + [True, False, False]})
         output = add_screening_results(frame, 'heart', .25, .35, True, 'cardiology\n心血管')
-        self.assertEqual(output.final_decision.tolist(), ['符合筛选条件', '符合筛选条件', '符合筛选条件', '不符合范围', '需人工复核', '未审核'])
+        self.assertEqual(output.final_decision.tolist(), ['in scope', 'in scope', 'in scope', 'out of scope', 'need manual check', 'not reviewed'])
+        self.assertEqual(output.scope_confidence.tolist(), ['judged by score'] * 3 + ['high', 'low', 'judged by score'])
         self.assertNotIn('affiliation_matches', output.columns)
         self.assertNotIn('affiliation_result', output.columns)
         self.assertEqual(output.final_exclude.tolist(), [False, False, False, True, False, False])
         disabled = add_screening_results(frame, 'heart', .25, .35, False, '')
-        self.assertEqual(disabled.final_decision.iloc[1], '符合筛选条件')
+        self.assertEqual(disabled.final_decision.iloc[1], 'in scope')
 
     def test_affiliation_cell_highlighting(self):
         frame = pd.DataFrame({'Email': ['A', 'B', 'C', 'D'], 'Affiliation': ['CARDIOLOGY', 'Other', None, '心血管中心']})

@@ -40,23 +40,23 @@ def add_screening_results(df, topic, lower, upper, enabled, keywords):
     df.drop(columns=["affiliation_result", "affiliation_matches"], errors="ignore", inplace=True)
     for _, row in df.iterrows():
         decision = row["scope_decision"]
-        source = "仅评分" if decision == "embedding_only" else "用户阈值" if decision.endswith("by_score") else "LLM 审核"
+        source = "score only" if decision == "embedding_only" else "user threshold" if decision.endswith("by_score") else "LLM review"
         if decision == "embedding_only":
-            scope = "未审核"
+            scope = "not reviewed"
         elif decision in {"in_scope", "in_scope_by_score"} and row["scope_confidence"] != "low":
-            scope = "符合范围"
+            scope = "in scope"
         elif bool(row["exclude"]):
-            scope = "不符合范围"
+            scope = "out of scope"
         else:
-            scope = "需人工复核"
-        final = "符合筛选条件" if scope == "符合范围" else scope
+            scope = "need manual check"
+        final = scope
         research.append(scope)
         sources.append(source)
         finals.append(final)
     df["research_decision"] = research
     df["decision_source"] = sources
     df["final_decision"] = finals
-    df["final_exclude"] = [value == "不符合范围" for value in finals]
+    df["final_exclude"] = [value == "out of scope" for value in finals]
     df["screening_topic"] = topic
     df["score_lower_threshold"] = lower
     df["score_upper_threshold"] = upper

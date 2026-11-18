@@ -10,7 +10,7 @@ export type ProviderInfo = {
 
 export type JobStatus = {
   id: string;
-  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
   progress: number;
   message: string;
   logs: string[];
@@ -18,6 +18,15 @@ export type JobStatus = {
   created_at: string;
   updated_at: string;
   download_ready: boolean;
+  topic: string;
+  run_mode: string;
+  llm_min_score: number;
+  llm_max_score: number;
+  affiliation_enabled: boolean;
+  affiliation_keywords: string;
+  source_job_id?: string | null;
+  cancel_requested: boolean;
+  input_name: string;
 };
 
 export async function getProvider(): Promise<ProviderInfo> {
@@ -47,6 +56,29 @@ export async function createJob(form: FormData): Promise<JobStatus> {
 
 export async function getJob(jobId: string): Promise<JobStatus> {
   const response = await fetch(`${API_BASE}/api/jobs/${jobId}`);
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json();
+}
+
+export async function listJobs(): Promise<JobStatus[]> {
+  const response = await fetch(`${API_BASE}/api/jobs`);
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json();
+}
+
+export async function deleteJob(jobId: string): Promise<{deleted: boolean}> {
+  const response = await fetch(`${API_BASE}/api/jobs/${jobId}`, {method: "DELETE"});
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json();
+}
+
+export async function retryJob(jobId: string, apiKey = ""): Promise<JobStatus> {
+  const form = new FormData();
+  if (apiKey.trim()) form.append("api_key", apiKey);
+  const response = await fetch(`${API_BASE}/api/jobs/${jobId}/retry`, {
+    method: "POST",
+    body: form
+  });
   if (!response.ok) throw new Error(await readError(response));
   return response.json();
 }

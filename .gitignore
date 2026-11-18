@@ -19,6 +19,11 @@ key.txt
 app_config.json
 .env
 .env.*
+private/
+tmp/
+.agents/
+release/
+*.pptx
 
 # Generated runtime files
 cache/

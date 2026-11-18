@@ -5,10 +5,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pandas as pd
 from fastapi.testclient import TestClient
 
 from backend.app import app
 from backend.jobs import job_manager
+from tests.helpers import xlsx_bytes
 
 
 class BackendApiTests(unittest.TestCase):
@@ -46,7 +48,7 @@ class BackendApiTests(unittest.TestCase):
     def test_continue_reuses_scored_file_and_original_settings(self):
         path = Path(self.tmp.name) / "scores.xlsx"
         path.write_bytes(b"scored workbook")
-        source = SimpleNamespace(status="completed", run_mode="embedding_only", output_path=path,
+        source = SimpleNamespace(id="source", status="completed", run_mode="embedding_only", output_path=path,
                                  api_key="original-key", topic="original scope",
                                  affiliation_enabled=True, affiliation_keywords="cardiology")
         def create(**kwargs):
@@ -104,7 +106,7 @@ class BackendApiTests(unittest.TestCase):
                     "affiliation_enabled": "true",
                     "affiliation_keywords": "cardiology",
                 },
-                files={"file": ("input.xlsx", b"content", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+                files={"file": ("input.xlsx", xlsx_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
             )
             self.assertEqual(created.status_code, 200)
             job_id = created.json()["id"]
@@ -140,7 +142,7 @@ class BackendApiTests(unittest.TestCase):
                     "affiliation_enabled": "true",
                     "affiliation_keywords": "cardiology",
                 },
-                files={"file": ("input.xlsx", b"content", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+                files={"file": ("input.xlsx", xlsx_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
             )
             self.assertEqual(created.status_code, 200)
             job_id = created.json()["id"]
@@ -150,6 +152,94 @@ class BackendApiTests(unittest.TestCase):
 
         status = self.client.get(f"/api/jobs/{job_id}").json()
         self.assertFalse(status["download_ready"])
+
+    def test_job_list_retry_and_delete(self):
+        created_ids = []
+
+        def fake_score(**kwargs):
+            Path(kwargs["output_file"]).write_bytes(b"result")
+            kwargs["progress_callback"](100, "done", done=True)
+            return kwargs["output_file"]
+
+        with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=fake_score):
+            created = self.client.post(
+                "/api/jobs",
+                data={
+                    "api_key": "key",
+                    "topic": "topic",
+                    "run_mode": "embedding_only",
+                    "llm_min_score": "0.25",
+                    "llm_max_score": "0.35",
+                },
+                files={"file": ("input.xlsx", xlsx_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            )
+            self.assertEqual(created.status_code, 200)
+            source_id = created.json()["id"]
+            created_ids.append(source_id)
+            self._wait_for(lambda: self.client.get(f"/api/jobs/{source_id}").json()["status"] == "completed")
+
+            listed = self.client.get("/api/jobs")
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(listed.json()[0]["id"], source_id)
+
+            retried = self.client.post(f"/api/jobs/{source_id}/retry")
+            self.assertEqual(retried.status_code, 200)
+            retry_id = retried.json()["id"]
+            created_ids.append(retry_id)
+            self._wait_for(lambda: self.client.get(f"/api/jobs/{retry_id}").json()["status"] == "completed")
+
+        for job_id in created_ids:
+            deleted = self.client.delete(f"/api/jobs/{job_id}")
+            self.assertEqual(deleted.status_code, 200)
+            self.assertEqual(self.client.get(f"/api/jobs/{job_id}").status_code, 404)
+
+    def test_end_to_end_score_review_and_download(self):
+        def fake_score(**kwargs):
+            output = Path(kwargs["output_file"])
+            if kwargs["embedding_only"]:
+                frame = pd.DataFrame({"Email": ["author@example.org"], "Article": ["paper"], "score": [0.3]})
+            else:
+                frame = pd.DataFrame({
+                    "Email": ["author@example.org"],
+                    "Article": ["paper"],
+                    "score": [0.3],
+                    "final_decision": ["need manual check"],
+                    "screening_reason": ["Mocked review"],
+                })
+            frame.to_excel(output, index=False)
+            kwargs["progress_callback"](100, "done", done=True)
+            return str(output)
+
+        with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=fake_score):
+            created = self.client.post(
+                "/api/jobs",
+                data={
+                    "api_key": "key",
+                    "topic": "Clinical artificial intelligence",
+                    "run_mode": "embedding_only",
+                    "llm_min_score": "0.25",
+                    "llm_max_score": "0.35",
+                },
+                files={"file": ("input.xlsx", xlsx_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            )
+            self.assertEqual(created.status_code, 200)
+            score_job_id = created.json()["id"]
+            self._wait_for(lambda: self.client.get(f"/api/jobs/{score_job_id}").json()["status"] == "completed")
+
+            review = self.client.post(
+                f"/api/jobs/{score_job_id}/continue",
+                json={"lower": 0.25, "upper": 0.35},
+            )
+            self.assertEqual(review.status_code, 200)
+            review_job_id = review.json()["id"]
+            self._wait_for(lambda: self.client.get(f"/api/jobs/{review_job_id}").json()["status"] == "completed")
+
+        download = self.client.get(f"/api/jobs/{review_job_id}/download")
+        self.assertEqual(download.status_code, 200)
+        result_path = Path(self.tmp.name) / "downloaded.xlsx"
+        result_path.write_bytes(download.content)
+        result = pd.read_excel(result_path)
+        self.assertEqual(result.final_decision.tolist(), ["need manual check"])
 
     def _wait_for(self, predicate, timeout=3):
         deadline = time.time() + timeout

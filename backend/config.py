@@ -11,6 +11,9 @@ from main import (
 
 RUNTIME_DIR = Path("runtime")
 JOBS_DIR = RUNTIME_DIR / "jobs"
+JOB_RETENTION_DAYS = 7
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_JOB_RECORDS = 50_000
 
 PROVIDER_INFO = {
     "provider": "Qwen / DashScope",
