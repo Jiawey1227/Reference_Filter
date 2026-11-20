@@ -11,6 +11,12 @@ from backend.jobs import JobBusyError, JobManager
 from tests.helpers import xlsx_bytes
 
 
+def blocked_worker(sender, options):
+    sender.send(("progress", (10, "waiting for model", False)))
+    time.sleep(20)
+    Path(options["output_file"]).write_bytes(b"unexpected")
+
+
 class BackendJobManagerTests(unittest.TestCase):
     def test_job_completes_and_exposes_download_ready(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -21,7 +27,7 @@ class BackendJobManagerTests(unittest.TestCase):
                 kwargs["progress_callback"](100, "done", done=True)
                 return kwargs["output_file"]
 
-            with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=fake_score):
+            with patch("backend.jobs.run_score", side_effect=fake_score):
                 job = manager.create_job(
                     upload_file=io.BytesIO(xlsx_bytes()),
                     filename="input.xlsx",
@@ -44,15 +50,7 @@ class BackendJobManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             manager = JobManager(Path(tmp))
 
-            def fake_score(**kwargs):
-                kwargs["progress_callback"](10, "started")
-                for _ in range(50):
-                    if kwargs["cancel_check"]():
-                        return None
-                    time.sleep(0.01)
-                return kwargs["output_file"]
-
-            with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=fake_score):
+            with patch("backend.worker._score", blocked_worker):
                 job = manager.create_job(
                     upload_file=io.BytesIO(xlsx_bytes()),
                     filename="input.xlsx",
@@ -64,6 +62,7 @@ class BackendJobManagerTests(unittest.TestCase):
                     llm_min_score=0.25,
                     llm_max_score=0.35,
                 )
+                self._wait_for(lambda: manager.get(job.id).message == "waiting for model")
                 manager.cancel(job.id)
                 self._wait_for(lambda: manager.get(job.id).status == "cancelled")
 
@@ -146,7 +145,7 @@ class BackendJobManagerTests(unittest.TestCase):
                     time.sleep(0.01)
                 return kwargs["output_file"]
 
-            with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=slow_score):
+            with patch("backend.jobs.run_score", side_effect=slow_score):
                 job = manager.create_job(
                     upload_file=io.BytesIO(xlsx_bytes()),
                     filename="input.xlsx",

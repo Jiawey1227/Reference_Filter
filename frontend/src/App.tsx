@@ -596,7 +596,7 @@ export function App() {
                 </dl>
               )}
               {job?.cancel_requested && isActive && (
-                <p className="notice">Cancellation requested. Waiting for the current API call to finish.</p>
+                <p className="notice">Stopping task…</p>
               )}
               {notice && <p className="notice">{notice}</p>}
               {(error || job?.error) && <p className="error">{error || job?.error}</p>}
@@ -647,7 +647,7 @@ export function App() {
               <button type="submit" form="screening-form" className="primary" disabled={submitting || isActive || !file}>
                 {submitting ? "Creating..." : "Start Processing"}
               </button>
-              <button type="button" className="secondary" onClick={handleCancel} disabled={!isActive}>
+              <button type="button" className="secondary" onClick={handleCancel} disabled={!isActive || job?.cancel_requested}>
                 Cancel Task
               </button>
               {job && canRetryCurrent && submittedMode === "llm_only" && (

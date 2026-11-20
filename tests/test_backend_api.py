@@ -92,7 +92,7 @@ class BackendApiTests(unittest.TestCase):
             kwargs["progress_callback"](100, "done", done=True)
             return kwargs["output_file"]
 
-        with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=fake_score):
+        with patch("backend.jobs.run_score", side_effect=fake_score):
             created = self.client.post(
                 "/api/jobs",
                 data={
@@ -128,7 +128,7 @@ class BackendApiTests(unittest.TestCase):
                 time.sleep(0.01)
             return kwargs["output_file"]
 
-        with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=slow_score):
+        with patch("backend.jobs.run_score", side_effect=slow_score):
             created = self.client.post(
                 "/api/jobs",
                 data={
@@ -161,7 +161,7 @@ class BackendApiTests(unittest.TestCase):
             kwargs["progress_callback"](100, "done", done=True)
             return kwargs["output_file"]
 
-        with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=fake_score):
+        with patch("backend.jobs.run_score", side_effect=fake_score):
             created = self.client.post(
                 "/api/jobs",
                 data={
@@ -254,7 +254,7 @@ class BackendApiTests(unittest.TestCase):
             kwargs["progress_callback"](100, "done", done=True)
             return str(output)
 
-        with patch("backend.jobs.qwen_ai_score_ref_column", side_effect=fake_score):
+        with patch("backend.jobs.run_score", side_effect=fake_score):
             created = self.client.post(
                 "/api/jobs",
                 data={

@@ -12,7 +12,7 @@ from typing import Any, BinaryIO
 
 import pandas as pd
 
-from main import qwen_ai_score_ref_column
+from .worker import run_score
 from screening import prepare_research
 
 from .config import JOB_RETENTION_DAYS, JOBS_DIR, MAX_JOB_RECORDS, MAX_UPLOAD_BYTES
@@ -156,7 +156,7 @@ class JobManager:
     def __init__(self, jobs_dir: Path = JOBS_DIR):
         self.jobs_dir = jobs_dir
         self.jobs: dict[str, JobState] = {}
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self._creating = False
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self._load_jobs()
@@ -266,13 +266,12 @@ class JobManager:
             return sorted(self.jobs.values(), key=lambda job: job.updated_at, reverse=True)
 
     def cancel(self, job_id: str) -> JobState | None:
-        job = self.get(job_id)
-        if not job:
-            return None
-        if job.status in ACTIVE_STATUSES:
-            job.cancel_event.set()
-            self._update(job, message="Cancellation requested", cancel_requested=True)
-        return job
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job and job.status in ACTIVE_STATUSES and not job.cancel_requested:
+                job.cancel_event.set()
+                self._update(job, message="Cancellation requested", cancel_requested=True)
+            return job
 
     def delete(self, job_id: str) -> bool:
         with self.lock:
@@ -323,6 +322,11 @@ class JobManager:
         cancel_requested: bool | None = None,
     ) -> None:
         with self.lock:
+            if job.cancel_requested:
+                if status in TERMINAL_STATUSES:
+                    status, message, error, progress = "cancelled", "Job cancelled", None, None
+                else:
+                    return
             if status:
                 job.status = status
             if progress is not None:
@@ -354,7 +358,7 @@ class JobManager:
         try:
             embedding_only = job.run_mode == "embedding_only"
             llm_only = job.run_mode == "llm_only"
-            result = qwen_ai_score_ref_column(
+            result = run_score(
                 input_file=str(job.input_path),
                 output_file=str(job.output_path),
                 api_key=job.api_key,

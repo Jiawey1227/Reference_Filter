@@ -34,6 +34,14 @@ def normalize_api_key(api_key):
     return ""
 
 
+def save_cache(cache_file, cache):
+    # A cancelled worker can exit mid-write. Publish only complete caches.
+    temp_path = f"{cache_file}.tmp"
+    with open(temp_path, "wb") as stream:
+        pickle.dump(cache, stream)
+    os.replace(temp_path, cache_file)
+
+
 def make_openai_client(api_key, base_url, timeout=60):
     return OpenAI(
         api_key=normalize_api_key(api_key),
@@ -407,8 +415,7 @@ Return only JSON with this schema:
             write_screening_excel(df, output_file, affiliation_enabled, affiliation_keywords)
 
             trim_cache()
-            with open(cache_file, "wb") as f:
-                pickle.dump(cache, f)
+            save_cache(cache_file, cache)
 
             if progress_callback:
                 progress_callback(100, "Score generation completed", done=True)
@@ -503,8 +510,7 @@ Return only JSON with this schema:
     # ===== 保存缓存 =====
     if not llm_only:
         trim_cache()
-        with open(cache_file, "wb") as f:
-            pickle.dump(cache, f)
+        save_cache(cache_file, cache)
 
     if progress_callback:
         progress_callback(100, "Completed", done=True)
