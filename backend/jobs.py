@@ -42,7 +42,7 @@ class JobState:
     delay: float
     llm_min_score: float
     llm_max_score: float
-    llm_batch_size: int = 50
+    llm_batch_size: int = 3
     llm_delay: float = 0.0
     affiliation_enabled: bool = False
     affiliation_keywords: str = ""
@@ -122,7 +122,7 @@ class JobState:
             delay=float(record.get("delay", 0)),
             llm_min_score=float(record.get("llm_min_score", 0.25)),
             llm_max_score=float(record.get("llm_max_score", 0.35)),
-            llm_batch_size=int(record.get("llm_batch_size", 50)),
+            llm_batch_size=int(record.get("llm_batch_size", 3)),
             llm_delay=float(record.get("llm_delay", 0)),
             affiliation_enabled=bool(record.get("affiliation_enabled", False)),
             affiliation_keywords=str(record.get("affiliation_keywords", "")),
@@ -198,7 +198,7 @@ class JobManager:
         delay: float,
         llm_min_score: float,
         llm_max_score: float,
-        llm_batch_size: int = 50,
+        llm_batch_size: int = 3,
         llm_delay: float = 0.0,
         affiliation_enabled: bool = False,
         affiliation_keywords: str = "",
