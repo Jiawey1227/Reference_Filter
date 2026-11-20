@@ -1,15 +1,12 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelJob,
-  continueJob,
   credentialAction,
   createJob,
-  deleteJob,
   downloadUrl,
   getJob,
   JobStatus,
   listJobs,
-  retryJob,
   testApiKey
 } from "./api";
 
@@ -100,7 +97,7 @@ export function App() {
   }
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [calibration, setCalibration] = useState<Calibration | null>(readCalibration);
+  const [calibration] = useState<Calibration | null>(readCalibration);
   const [runMode, setRunMode] = useState(calibration ? "full" : "embedding_only");
   const [llmMinScore, setLlmMinScore] = useState(calibration?.lower ?? 0.25);
   const [llmMaxScore, setLlmMaxScore] = useState(calibration?.upper ?? 0.35);
@@ -115,14 +112,10 @@ export function App() {
   const [testing, setTesting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const [submittedMode, setSubmittedMode] = useState("");
-  const [scoredTopic, setScoredTopic] = useState("");
 
   function applyJobSettings(next: JobStatus) {
     setJob(next);
     setRunMode(next.run_mode);
-    setSubmittedMode(next.run_mode);
-    setScoredTopic(next.topic);
     setTopic(next.topic);
     setLlmMinScore(next.llm_min_score);
     setLlmMaxScore(next.llm_max_score);
@@ -178,46 +171,6 @@ export function App() {
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-
-  function saveCalibration() {
-    if (!topic.trim() || !Number.isFinite(llmMinScore) || !Number.isFinite(llmMaxScore) || llmMinScore < -1 || llmMaxScore > 1 || llmMinScore >= llmMaxScore) {
-      setError("Enter a scope and valid lower / upper thresholds before confirming.");
-      return;
-    }
-    try {
-      const value = {topic, lower: llmMinScore, upper: llmMaxScore};
-      localStorage.setItem(PROFILE_KEY, JSON.stringify(value));
-      setCalibration(value);
-      setNotice("Calibration saved on this browser. Future sessions will reuse this scope and thresholds.");
-      setError("");
-    } catch { setError("Could not save calibration in this browser."); }
-  }
-
-  async function continueToReview() {
-    if (!job || submitting) return;
-    if (!Number.isFinite(llmMinScore) || !Number.isFinite(llmMaxScore) || llmMinScore < -1 || llmMaxScore > 1 || llmMinScore >= llmMaxScore) {
-      setError("Enter valid thresholds between -1 and 1, with lower below upper.");
-      return;
-    }
-    setSubmitting(true);
-    setError("");
-    try {
-      const next = await continueJob(job.id, llmMinScore, llmMaxScore);
-      applyJobSettings(next);
-      const sessionSaved = rememberJob(next);
-      updateJobList(next);
-      const value = {topic: scoredTopic, lower: llmMinScore, upper: llmMaxScore};
-      try {
-        localStorage.setItem(PROFILE_KEY, JSON.stringify(value));
-        setCalibration(value);
-        setNotice(sessionSaved
-          ? "AI review started using the previous scores. Thresholds saved for this scope."
-          : "AI review started, but this task cannot be restored after a page reload.");
-      } catch { setNotice("AI review started. Browser storage is unavailable; thresholds were not saved."); }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not start AI review");
-    } finally { setSubmitting(false); }
-  }
 
   const isActive = job?.status === "queued" || job?.status === "running";
 
@@ -284,7 +237,7 @@ export function App() {
     const form = new FormData();
     form.append("file", file);
     form.append("api_key", apiKey);
-    form.append("topic", topic);
+    form.append("topic", runMode === "llm_only" ? "" : topic);
     form.append("affiliation_enabled", String(affiliationEnabled));
     form.append("affiliation_keywords", affiliationKeywords);
     form.append("run_mode", runMode);
@@ -336,69 +289,7 @@ export function App() {
     setError("");
   }
 
-  async function handleRetryJob(target: JobStatus) {
-    setError("");
-    setNotice("");
-    setSubmitting(true);
-    try {
-      const useCurrentThresholds = job?.id === target.id && target.run_mode === "llm_only";
-      const lower = useCurrentThresholds ? llmMinScore : target.llm_min_score;
-      const upper = useCurrentThresholds ? llmMaxScore : target.llm_max_score;
-      if (target.run_mode === "llm_only" &&
-        (!Number.isFinite(lower) || !Number.isFinite(upper) || lower < -1 || upper > 1 || lower >= upper)) {
-        setError("Enter valid thresholds between -1 and 1, with lower below upper.");
-        return;
-      }
-      const next = await retryJob(
-        target.id,
-        apiKey,
-        target.run_mode === "llm_only" ? {lower, upper} : undefined
-      );
-      applyJobSettings(next);
-      rememberJob(next);
-      updateJobList(next);
-      refreshJobs().catch(() => undefined);
-      setNotice("Task restarted from its original input and settings.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not retry task");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleDeleteJob(target: JobStatus) {
-    setError("");
-    try {
-      await deleteJob(target.id);
-      if (job?.id === target.id) {
-        setJob(null);
-        clearJobSession();
-      }
-      await refreshJobs();
-      setNotice(`Deleted task ${target.id.slice(0, 8)}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete task");
-    }
-  }
-
-  async function handleDeleteFinishedJobs() {
-    setError("");
-    try {
-      const finished = jobs.filter(item => item.status !== "queued" && item.status !== "running");
-      for (const item of finished) await deleteJob(item.id);
-      if (job && finished.some(item => item.id === job.id)) {
-        setJob(null);
-        clearJobSession();
-      }
-      await refreshJobs();
-      setNotice(`Deleted ${finished.length} finished task${finished.length === 1 ? "" : "s"}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete finished tasks");
-    }
-  }
-
   const visibleJobs = jobs.slice(0, 20);
-  const canRetryCurrent = job?.status === "interrupted" || job?.status === "failed" || job?.status === "cancelled";
   const jobEnd = job && (job.status === "queued" || job.status === "running")
     ? clock
     : job ? new Date(job.updated_at).getTime() : clock;
@@ -539,7 +430,7 @@ export function App() {
                 {runMode === "llm_only"
                   ? "Find one nearly unrelated record and use its score as the upper threshold. Find one clearly unrelated record and use its score as the lower threshold. Scores between those two are the middle range and go to AI review."
                   : runMode === "full"
-                    ? "This step reuses the saved range. Choose step 2 to change it."
+                    ? "This step uses the current range. Choose step 2 to change it."
                     : "Not used in this step. Generate scores first, then set the range in step 2 by comparing records you already know."}
               </p>
             </section>
@@ -548,16 +439,16 @@ export function App() {
               <label>
                 <span>Target Research Scope</span>
                 <textarea
-                  value={topic}
+                  value={runMode === "llm_only" && file ? "" : topic}
                   onChange={(event) => setTopic(event.target.value)}
-                  disabled={isActive}
+                  disabled={isActive || runMode === "llm_only"}
                   required
                   rows={7}
-                  placeholder="This Special Issue focuses on …, including …. Studies on … are outside the intended scope."
+                  placeholder={runMode === "llm_only" ? "Scope from the scored workbook" : "This Special Issue focuses on …, including …. Studies on … are outside the intended scope."}
                 />
                 <small>
                   {runMode === "llm_only"
-                    ? "When the uploaded workbook contains a Settings sheet, its saved research scope is used for AI review."
+                    ? "Choose the scored workbook downloaded from Step 1, then start processing. Its saved scope is used for review."
                     : "No fixed format is required. Write ordinary text covering the Special Issue focus, the research areas it includes, and any clear boundaries. A short paragraph is more useful than a single broad label such as “medicine.” Do not enter one keyword per line; that format is only for affiliation keywords."}
                 </small>
               </label>
@@ -614,15 +505,10 @@ export function App() {
             <section className="task-list-block">
               <div className="section-head">
                 <h2>Recent Tasks</h2>
-                <button type="button" className="secondary" onClick={handleDeleteFinishedJobs} disabled={!jobs.some(item => item.status !== "queued" && item.status !== "running")}>
-                  Delete Finished
-                </button>
               </div>
               <div className="task-list">
                 {visibleJobs.length === 0 && <p className="empty-state">No saved tasks.</p>}
                 {visibleJobs.map(item => {
-                  const active = item.status === "queued" || item.status === "running";
-                  const canRetry = item.status === "interrupted" || item.status === "failed" || item.status === "cancelled";
                   return (
                     <div className={`task-row${job?.id === item.id ? " selected" : ""}`} key={item.id}>
                       <button type="button" className="task-select" onClick={() => handleSelectJob(item)}>
@@ -632,10 +518,6 @@ export function App() {
                           {formatTimestamp(item.updated_at)}
                         </span>
                       </button>
-                      <div className="task-actions">
-                        {canRetry && <button type="button" className="secondary" onClick={() => handleRetryJob(item)}>Retry</button>}
-                        <button type="button" className="secondary" onClick={() => handleDeleteJob(item)} disabled={active}>Delete</button>
-                      </div>
                     </div>
                   );
                 })}
@@ -643,24 +525,17 @@ export function App() {
             </section>
 
             <div className="actions">
-              <button type="button" className="secondary" disabled={isActive || runMode !== "llm_only"} onClick={saveCalibration}>Confirm &amp; Save Thresholds</button>
               <button type="submit" form="screening-form" className="primary" disabled={submitting || isActive || !file}>
                 {submitting ? "Creating..." : "Start Processing"}
               </button>
               <button type="button" className="secondary" onClick={handleCancel} disabled={!isActive || job?.cancel_requested}>
                 Cancel Task
               </button>
-              {job && canRetryCurrent && submittedMode === "llm_only" && (
-                <button type="button" className="primary" disabled={submitting || isActive} onClick={() => handleRetryJob(job)}>
-                  Retry Step 2
-                </button>
-              )}
               {job?.download_ready && (
                 <a className="download" href={downloadUrl(job.id)}>
                   Download Results
                 </a>
               )}
-              {job?.download_ready && submittedMode === "embedding_only" && <button type="button" className="primary" disabled={submitting || isActive} onClick={continueToReview}>{submitting ? "Starting..." : "Continue to AI Review"}</button>}
             </div>
           </aside>
         </div>

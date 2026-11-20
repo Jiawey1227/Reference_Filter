@@ -105,7 +105,7 @@ def test_config(payload: ApiKeyPayload):
 @app.post("/api/jobs")
 def create_job(
     file: Annotated[UploadFile, File()],
-    topic: Annotated[str, Form()],
+    topic: Annotated[str, Form()] = "",
     api_key: Annotated[str, Form()] = "",
     run_mode: Annotated[str, Form()] = "full",
     llm_min_score: Annotated[float, Form()] = 0.25,
@@ -122,7 +122,7 @@ def create_job(
         raise HTTPException(status_code=400, detail="API Key is required")
     if run_mode not in {"full", "embedding_only", "llm_only"}:
         raise HTTPException(status_code=400, detail="Invalid run mode")
-    if not topic.strip():
+    if run_mode != "llm_only" and not topic.strip():
         raise HTTPException(status_code=400, detail="Topic is required")
     try:
         validate_settings(llm_min_score, llm_max_score, affiliation_enabled, affiliation_keywords)

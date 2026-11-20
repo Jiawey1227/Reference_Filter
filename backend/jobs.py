@@ -220,7 +220,17 @@ class JobManager:
         try:
             job_dir.mkdir(parents=True, exist_ok=False)
             _copy_limited(upload_file, input_path, MAX_UPLOAD_BYTES)
-            workbook = pd.read_excel(input_path)
+            with pd.ExcelFile(input_path) as book:
+                workbook = pd.read_excel(book)
+                if run_mode == "llm_only":
+                    if "Settings" in book.sheet_names:
+                        settings = pd.read_excel(book, sheet_name="Settings")
+                        if {"Setting", "Value"}.issubset(settings.columns):
+                            scopes = settings.loc[settings["Setting"] == "screening_topic", "Value"]
+                            if len(scopes) and pd.notna(scopes.iloc[0]) and str(scopes.iloc[0]).strip():
+                                topic = str(scopes.iloc[0]).strip()
+                    if not topic.strip():
+                        raise ValueError("Choose a scored workbook from Step 1 with a saved research scope.")
             if len(workbook) > MAX_JOB_RECORDS:
                 raise ValueError(f"Excel file exceeds the {MAX_JOB_RECORDS:,} record limit")
             prepare_research(workbook)
