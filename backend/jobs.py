@@ -47,6 +47,8 @@ class JobState:
     affiliation_enabled: bool = False
     affiliation_keywords: str = ""
     source_job_id: str | None = None
+    name: str = ""
+    starred: bool = False
     status: str = "queued"
     progress: float = 0.0
     message: str = "Queued"
@@ -60,6 +62,8 @@ class JobState:
     def public(self) -> dict[str, Any]:
         return {
             "id": self.id,
+            "name": self.name,
+            "starred": self.starred,
             "status": self.status,
             "progress": round(float(self.progress), 2),
             "message": self.message,
@@ -82,6 +86,8 @@ class JobState:
     def record(self) -> dict[str, Any]:
         return {
             "id": self.id,
+            "name": self.name,
+            "starred": self.starred,
             "input_name": self.input_path.name,
             "output_name": self.output_path.name,
             "topic": self.topic,
@@ -113,6 +119,8 @@ class JobState:
             status = "interrupted"
         return cls(
             id=str(record["id"]),
+            name=record.get("name", ""),
+            starred=record.get("starred", False),
             input_path=job_dir / str(record.get("input_name", "input.xlsx")),
             output_path=job_dir / str(record.get("output_name", "result.xlsx")),
             api_key="",
@@ -283,6 +291,17 @@ class JobManager:
                 self._update(job, message="Cancellation requested", cancel_requested=True)
             return job
 
+    def edit(self, job_id, name, starred):
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job:
+                if name is not None:
+                    job.name = name.strip()
+                if starred is not None:
+                    job.starred = starred
+                self._persist_locked(job)
+            return job
+
     def delete(self, job_id: str) -> bool:
         with self.lock:
             job = self.jobs.get(job_id)
@@ -299,7 +318,7 @@ class JobManager:
         expired: list[str] = []
         with self.lock:
             for job in list(self.jobs.values()):
-                if job.status in ACTIVE_STATUSES:
+                if job.starred or job.status in ACTIVE_STATUSES:
                     continue
                 try:
                     updated = datetime.fromisoformat(job.updated_at)
@@ -307,8 +326,11 @@ class JobManager:
                     continue
                 if updated < cutoff:
                     expired.append(job.id)
-        for job_id in expired:
-            self.delete(job_id)
+        with self.lock:
+            for job_id in expired:
+                job = self.jobs.get(job_id)
+                if job and not job.starred:
+                    self.delete(job_id)
         with self.lock:
             known = set(self.jobs)
         for child in self.jobs_dir.iterdir():

@@ -3,6 +3,8 @@ import {
   cancelJob,
   credentialAction,
   createJob,
+  deleteJob,
+  editJob,
   downloadUrl,
   getJob,
   JobStatus,
@@ -289,7 +291,31 @@ export function App() {
     setError("");
   }
 
-  const visibleJobs = jobs.slice(0, 20);
+  async function manageTask(item: JobStatus, action: "rename" | "star" | "delete") {
+    const title = item.name || item.topic || "Untitled task";
+    try {
+      if (action === "delete") {
+        if (!window.confirm(`Delete “${title}” and its saved files?`)) return;
+        await deleteJob(item.id);
+        setJobs(current => current.filter(task => task.id !== item.id));
+        if (job?.id === item.id) {
+          setJob(null);
+          clearJobSession();
+        }
+      } else {
+        const name = action === "rename" ? window.prompt("Task name", title)?.trim() : undefined;
+        if (action === "rename" && !name) return;
+        const next = await editJob(item.id, name ? {name} : {starred: !item.starred});
+        updateJobList(next);
+        setJob(current => current?.id === next.id ? next : current);
+      }
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update task");
+    }
+  }
+
+  const visibleJobs = [...jobs].sort((a, b) => Number(b.starred) - Number(a.starred));
   const jobEnd = job && (job.status === "queued" || job.status === "running")
     ? clock
     : job ? new Date(job.updated_at).getTime() : clock;
@@ -512,12 +538,17 @@ export function App() {
                   return (
                     <div className={`task-row${job?.id === item.id ? " selected" : ""}`} key={item.id}>
                       <button type="button" className="task-select" onClick={() => handleSelectJob(item)}>
-                        <span className="task-topic">{item.topic || "Untitled task"}</span>
+                        <span className="task-topic">{item.name || item.topic || "Untitled task"}</span>
                         <span className="task-meta">
                           <span className={`task-status ${item.status}`}>{item.status}</span>
                           {formatTimestamp(item.updated_at)}
                         </span>
                       </button>
+                      <div className="task-actions">
+                        <button type="button" className="secondary" aria-pressed={item.starred} onClick={() => manageTask(item, "star")}>{item.starred ? "★ Unstar" : "☆ Star"}</button>
+                        <button type="button" className="secondary" onClick={() => manageTask(item, "rename")}>Rename</button>
+                        <button type="button" className="secondary" disabled={["running", "queued"].includes(item.status)} onClick={() => manageTask(item, "delete")}>Delete</button>
+                      </div>
                     </div>
                   );
                 })}

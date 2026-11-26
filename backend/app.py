@@ -245,6 +245,21 @@ def retry_job(
     return job.public()
 
 
+class TaskEdit(BaseModel):
+    name: Optional[str] = None
+    starred: Optional[bool] = None
+
+
+@app.patch("/api/jobs/{job_id}")
+def edit_task(job_id: str, edit: TaskEdit):
+    if edit.name is not None and not 1 <= len(edit.name.strip()) <= 120:
+        raise HTTPException(status_code=400, detail="Use a task name of 1 to 120 characters")
+    job = job_manager.edit(job_id, edit.name, edit.starred)
+    if not job:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return job.public()
+
+
 @app.delete("/api/jobs/{job_id}")
 def delete_job(job_id: str):
     try:

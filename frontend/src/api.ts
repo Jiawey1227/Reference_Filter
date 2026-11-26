@@ -9,6 +9,8 @@ export type ProviderInfo = {
 };
 
 export type JobStatus = {
+  name: string;
+  starred: boolean;
   id: string;
   status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
   progress: number;
@@ -62,6 +64,14 @@ export async function getJob(jobId: string): Promise<JobStatus> {
 
 export async function listJobs(): Promise<JobStatus[]> {
   const response = await fetch(`${API_BASE}/api/jobs`);
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json();
+}
+
+export async function editJob(id: string, edit: { name?: string; starred?: boolean }): Promise<JobStatus> {
+  const response = await fetch(`${API_BASE}/api/jobs/${id}`, {
+    method: "PATCH", headers: {"Content-Type": "application/json"}, body: JSON.stringify(edit)
+  });
   if (!response.ok) throw new Error(await readError(response));
   return response.json();
 }
