@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pandas as pd
+import numpy as np
 from pathlib import Path
 from typing import Optional
 
@@ -153,7 +155,61 @@ def create_job(
     return job.public()
 
 
+def workbook_preview(path, lower, upper):
+    validate_settings(lower, upper)
+    with pd.ExcelFile(path) as book:
+        frame = pd.read_excel(book)
+        if "score" not in frame:
+            raise ValueError("The score column is missing. Upload the scored workbook generated in step 1.")
+        scores = pd.to_numeric(frame["score"], errors="coerce")
+        if scores.isna().any() or not np.isfinite(scores).all() or not scores.between(-1, 1).all():
+            raise ValueError("Scores must be finite numbers between -1 and 1.")
+        scope = ""
+        if "Settings" in book.sheet_names:
+            settings = pd.read_excel(book, sheet_name="Settings")
+            if {"Setting", "Value"}.issubset(settings.columns):
+                values = settings.loc[settings["Setting"] == "screening_topic", "Value"].dropna()
+                if len(values):
+                    scope = str(values.iloc[0]).strip()
+        if not scope:
+            raise ValueError("The saved research scope is missing. Use the complete workbook downloaded in step 1.")
+        decisions = frame["final_decision"].value_counts().to_dict() if "final_decision" in frame else {}
+        sources = {}
+        if "Details" in book.sheet_names:
+            details = pd.read_excel(book, sheet_name="Details")
+            if "decision_source" in details:
+                sources = details["decision_source"].value_counts().to_dict()
+        return {"topic": scope, "total": len(frame),
+                "decisions": decisions, "sources": sources}
+
+
+@app.post("/api/score-preview")
+def preview_upload(file: Annotated[UploadFile, File()], lower: Annotated[float, Form()], upper: Annotated[float, Form()]):
+    from io import BytesIO
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Excel file exceeds the 50 MB limit")
+    try:
+        return workbook_preview(BytesIO(data), lower, upper)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.get("/api/jobs/{job_id}/summary")
+def job_summary(job_id: str, lower: float, upper: float):
+    job = job_manager.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if job.status != "completed" or not job.output_path.exists():
+        raise HTTPException(status_code=409, detail="Result is not ready")
+    try:
+        return workbook_preview(job.output_path, lower, upper)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 class ContinuePayload(BaseModel):
+    api_key: str = ""
     lower: float
     upper: float
 
@@ -169,7 +225,9 @@ def continue_job(job_id: str, payload: ContinuePayload):
         validate_settings(payload.lower, payload.upper)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    api_key = source.api_key or resolve_key("")
+    api_key = resolve_key(payload.api_key) or source.api_key
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Enter an API key to continue review.")
     with source.output_path.open("rb") as scored_file:
         try:
             job = job_manager.create_job(

@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
+  continueJob, scorePreview, ScoreSummary,
   cancelJob,
   credentialAction,
   createJob,
@@ -70,13 +71,10 @@ function formatDuration(start: string, end: number) {
   if (minutes) return `${minutes}m ${remainder}s`;
   return `${remainder}s`;
 }
-const RUN_MODES = [
-  { value: "embedding_only", label: "1. Generate Scores for Calibration" },
-  { value: "llm_only", label: "2. Review Borderline Records" },
-  { value: "full", label: "3. Screen a New List" }
-] as const;
-
 export function App() {
+  const [reviewSource, setReviewSource] = useState<string | null>(null);
+  const [summary, setSummary] = useState<ScoreSummary | null>(null);
+  const [summaryError, setSummaryError] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [savedKey, setSavedKey] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
@@ -116,6 +114,7 @@ export function App() {
 
 
   function applyJobSettings(next: JobStatus) {
+    setReviewSource(null);
     setJob(next);
     setRunMode(next.run_mode);
     setTopic(next.topic);
@@ -198,6 +197,21 @@ export function App() {
     return "active";
   }, [job]);
 
+  useEffect(() => {
+    let stale = false;
+    setSummary(null); setSummaryError("");
+    const id = reviewSource || (runMode !== "llm_only" && job?.download_ready && job.run_mode === runMode ? job.id : undefined);
+    const upload = !reviewSource && runMode === "llm_only" ? file : null;
+    const completedId = !reviewSource && job?.download_ready && job.run_mode === runMode ? job.id : undefined;
+    if (!id && !upload && !completedId) return;
+    const timer = window.setTimeout(() => {
+      scorePreview(llmMinScore, llmMaxScore, upload ? undefined : id || completedId, upload || undefined)
+        .then(value => { if (!stale) setSummary(value); })
+        .catch(err => { if (!stale) setSummaryError(err.message); });
+    }, 250);
+    return () => { stale = true; window.clearTimeout(timer); };
+  }, [reviewSource, file, runMode, job?.id, job?.download_ready, llmMinScore, llmMaxScore]);
+
   async function handleTestKey() {
     setError("");
     setNotice("");
@@ -216,6 +230,21 @@ export function App() {
     event.preventDefault();
     setError("");
     setNotice("");
+    if (reviewSource) {
+      if (!summary || summaryError) return;
+      setSubmitting(true);
+      try {
+        const next = await continueJob(reviewSource, llmMinScore, llmMaxScore, apiKey);
+        applyJobSettings(next); rememberJob(next); updateJobList(next);
+        setFile(null);
+        setNotice("Review started using the original scored workbook and saved research scope.");
+      } catch (err) { setError(err instanceof Error ? err.message : "Could not continue task"); }
+      finally { setSubmitting(false); }
+      return;
+    }
+    if (runMode === "llm_only" && (!summary || summaryError)) {
+      setError("Please wait for the scored workbook validation to finish."); return;
+    }
     if (!file) {
       setError("Please select an Excel file");
       return;
@@ -250,6 +279,7 @@ export function App() {
     try {
       const created = await createJob(form);
       applyJobSettings(created);
+      setFile(null);
       const sessionSaved = saveJobSession({
         id: created.id,
         runMode: created.run_mode,
@@ -353,7 +383,7 @@ export function App() {
                   placeholder={savedKey ? "Using saved API key — enter a new key to replace it" : "Enter your API key"}
                   onChange={(event) => setApiKey(event.target.value)}
                   disabled={isActive || savingKey}
-                  required={!savedKey}
+                  required={!savedKey && !reviewSource}
                 />
               </label>
 
@@ -384,6 +414,7 @@ export function App() {
                   hidden
                   aria-label="Choose an Excel file"
                   onChange={(event) => {
+                    setReviewSource(null);
                     const selected = event.target.files?.[0] ?? null;
                     if (selected && !selected.name.toLowerCase().endsWith(".xlsx")) {
                       setError("Only .xlsx files are supported");
@@ -413,22 +444,31 @@ export function App() {
                 </div>
               </div>
 
+              {reviewSource && <p className="notice">Continuing a completed scoring task. No upload is needed. Its saved research scope and affiliation highlighting settings will be used.</p>}
               <p>Email and Article are required. Email identifies the scholar; Name is optional. Keywords and Abstract provide research context; Affiliation supports optional keyword highlighting. Use .xlsx files up to 50 MB and 50,000 records. Country, H Index, and citations do not affect screening.</p>
-              <div className="mode-row" role="radiogroup" aria-label="Run Mode">
-                {RUN_MODES.map((mode) => (
-                  <label className="mode-option" key={mode.value}>
-                    <input
-                      type="radio"
-                      name="run-mode"
-                      value={mode.value}
-                      checked={runMode === mode.value}
-                      onChange={() => setRunMode(mode.value)}
-                      disabled={isActive}
-                    />
-                    <span>{mode.label}</span>
-                  </label>
-                ))}
+              <div className="mode-row" role="radiogroup" aria-label="Workflow">
+                <label className="mode-option"><input type="radio" name="scenario" checked={runMode !== "full"} disabled={isActive} onChange={() => { setReviewSource(null); setRunMode("embedding_only"); setFile(null); }} />Step 1: Generate Scores for Calibration</label>
+                <label className="mode-option"><input type="radio" name="scenario" checked={runMode === "full"} disabled={isActive || (!calibration && !jobs.some(item => item.status === "completed" && item.run_mode !== "embedding_only"))} onChange={() => {
+                  const previous = jobs.find(item => item.status === "completed" && item.run_mode !== "embedding_only");
+                  if (previous) applyJobSettings(previous);
+                  setReviewSource(null); setRunMode("full"); setFile(null); setJob(null);
+                }} />Step 3: Screen a new list using existing settings</label>
               </div>
+              {runMode !== "full" ? <>
+                <p>Upload a list → Generate scores → Inspect records → Set thresholds and continue review.</p>
+                <button type="button" className="secondary" disabled={isActive} onClick={() => { setReviewSource(null); setRunMode(runMode === "llm_only" ? "embedding_only" : "llm_only"); setFile(null); setSummary(null); }}>
+                  {runMode === "llm_only" ? "Return to Step 1" : "Continue to Step 2"}
+                </button>
+              </> : <>
+                <p>Use a previous review task’s scope and thresholds to screen a new list. You do not need to process the same file again.</p>
+                <label><span>Review task to reuse settings from</span><select disabled={isActive} defaultValue="" onChange={event => {
+                  const previous = jobs.find(item => item.id === event.target.value);
+                  if (previous) { applyJobSettings(previous); setRunMode("full"); setJob(null); }
+                }}><option value="" disabled>Current settings loaded; select another completed task if needed</option>
+                  {jobs.filter(item => item.status === "completed" && item.run_mode !== "embedding_only").map(item => <option key={item.id} value={item.id}>{item.name || item.topic}</option>)}
+                </select></label>
+              </>}
+              {!calibration && !jobs.some(item => item.status === "completed" && item.run_mode !== "embedding_only") && <p>Complete calibration and review first, then reuse those settings to screen a new list.</p>}
             </section>
 
             <section className={`field-group two-col${runMode === "llm_only" ? "" : " is-locked"}`} aria-disabled={runMode !== "llm_only"}>
@@ -456,8 +496,8 @@ export function App() {
                 {runMode === "llm_only"
                   ? "Find one nearly unrelated record and use its score as the upper threshold. Find one clearly unrelated record and use its score as the lower threshold. Scores between those two are the middle range and go to AI review."
                   : runMode === "full"
-                    ? "This step uses the current range. Choose step 2 to change it."
-                    : "Not used in this step. Generate scores first, then set the range in step 2 by comparing records you already know."}
+                    ? "Uses the loaded thresholds. Return to calibration to change them."
+                    : "Not used in this step. Generate scores first, then set the range when continuing review by comparing records you already know."}
               </p>
             </section>
 
@@ -465,7 +505,7 @@ export function App() {
               <label>
                 <span>Target Research Scope</span>
                 <textarea
-                  value={runMode === "llm_only" && file ? "" : topic}
+                  value={runMode === "llm_only" ? summary?.topic || "" : topic}
                   onChange={(event) => setTopic(event.target.value)}
                   disabled={isActive || runMode === "llm_only"}
                   required
@@ -474,7 +514,7 @@ export function App() {
                 />
                 <small>
                   {runMode === "llm_only"
-                    ? "Choose the scored workbook downloaded from Step 1, then start processing. Its saved scope is used for review."
+                    ? "Choose the workbook downloaded after generating scores, then start processing. Its saved scope is used for review."
                     : "No fixed format is required. Write ordinary text covering the Special Issue focus, the research areas it includes, and any clear boundaries. A short paragraph is more useful than a single broad label such as “medicine.” Do not enter one keyword per line; that format is only for affiliation keywords."}
                 </small>
               </label>
@@ -519,6 +559,18 @@ export function App() {
               {(error || job?.error) && <p className="error">{error || job?.error}</p>}
             </section>
 
+            {summaryError && <p className="error">{summaryError}</p>}
+            {summary && <section className="progress-block">
+              <h2>{runMode === "llm_only" && (reviewSource || file) ? "Scored workbook ready" : job?.run_mode === "embedding_only" ? "Scores generated (not yet screened)" : "Screening results"}</h2>
+              {(reviewSource || (runMode === "llm_only" && file)) ? <>
+                <p>{summary.total} records. The research scope has been loaded from the scored workbook. Set thresholds to begin review.</p>
+              </> : job?.run_mode === "embedding_only" ? <p>Scores generated for {summary.total} records. Download and inspect them, then set thresholds to continue review. This is not the final screening list.</p> : <>
+                <p>In scope: {summary.decisions["in scope"] || 0}; Out of scope: {summary.decisions["out of scope"] || 0}; Need manual check: {summary.decisions["need manual check"] || 0}.</p>
+                <p>Judged by thresholds: {summary.sources["user threshold"] || 0}; AI review: {summary.sources["LLM review"] || 0}.</p>
+                <p>Prioritize records marked need manual check, and spot-check automatically included and excluded records. Editors make the final invitation decisions.</p>
+              </>}
+              <p>Results: decisions and reasons. Details: decision sources. Settings: the scope and parameters used. Green affiliation highlights indicate keyword matches only and do not affect research decisions.</p>
+            </section>}
             <section className="log-block">
               <h2>Activity Log</h2>
               <div className="logs" aria-live="polite">
@@ -556,15 +608,18 @@ export function App() {
             </section>
 
             <div className="actions">
-              <button type="submit" form="screening-form" className="primary" disabled={submitting || isActive || !file}>
-                {submitting ? "Creating..." : "Start Processing"}
+              <button type="submit" form="screening-form" className="primary" disabled={submitting || isActive || (!file && !reviewSource) || (runMode === "llm_only" && (!summary || !!summaryError))}>
+                {submitting ? "Creating..." : reviewSource ? "Start Review with These Thresholds" : "Start Processing"}
               </button>
               <button type="button" className="secondary" onClick={handleCancel} disabled={!isActive || job?.cancel_requested}>
                 Cancel Task
               </button>
+              {job?.download_ready && job.run_mode === "embedding_only" && !reviewSource && (
+                <button type="button" className="primary" onClick={() => { setReviewSource(job.id); setRunMode("llm_only"); setFile(null); setSummary(null); setError(""); }}>Set Thresholds and Continue Review</button>
+              )}
               {job?.download_ready && (
                 <a className="download" href={downloadUrl(job.id)}>
-                  Download Results
+                  {job.run_mode === "embedding_only" ? "Download Scores" : "Download Results"}
                 </a>
               )}
             </div>

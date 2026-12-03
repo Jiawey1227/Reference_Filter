@@ -100,7 +100,20 @@ def write_screening_excel(df, output_file, enabled=False, keywords=""):
         if len(df) and any(column in df for column in settings):
             pd.DataFrame([(column, df[column].iloc[0]) for column in settings if column in df],
                          columns=["Setting", "Value"]).to_excel(writer, sheet_name="Settings", index=False)
+        from openpyxl.comments import Comment
+        explanations = {
+            "final_decision": "in scope：符合范围；out of scope：不符合范围；need manual check：需要人工检查。最终邀请由编辑决定。",
+            "score": "研究文本与范围的相似度，不是概率。仅评分文件尚未产生筛选结论。",
+            "screening_reason": "本条记录的判断理由，请结合原始研究内容核查。",
+            "decision_source": "user threshold：按用户阈值判断，未经过 AI 复核；LLM review：AI 审核。",
+            "Affiliation": "绿色仅表示机构关键词匹配，不影响研究结论。",
+        }
         for sheet in writer.sheets.values():
+            for cell in sheet[1]:
+                explanation = explanations.get(str(cell.value))
+                if explanation:
+                    cell.comment = Comment(explanation, "Author Screening")
+
             sheet.freeze_panes = "A2"
             sheet.auto_filter.ref = sheet.dimensions
             for cell in sheet[1]:

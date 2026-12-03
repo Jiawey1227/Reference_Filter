@@ -66,6 +66,22 @@ class BackendApiTests(unittest.TestCase):
             source.status = "running"
             self.assertEqual(self.client.post("/api/jobs/source/continue", json={"lower": .2, "upper": .4}).status_code, 409)
 
+    def test_scored_import_validates_workbook_and_saved_scope(self):
+        from io import BytesIO
+        data = BytesIO()
+        with pd.ExcelWriter(data, engine="openpyxl") as writer:
+            pd.DataFrame({"score": [.1, .2, .3, .4, .5]}).to_excel(writer, index=False, sheet_name="Results")
+            pd.DataFrame({"Setting": ["screening_topic"], "Value": ["heart"]}).to_excel(writer, index=False, sheet_name="Settings")
+        response = self.client.post("/api/score-preview", data={"lower": .2, "upper": .4}, files={"file": ("scores.xlsx", data.getvalue())})
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertEqual(result["total"], 5)
+        self.assertEqual(result["topic"], "heart")
+        self.assertEqual(self.client.post("/api/score-preview", data={"lower": .4, "upper": .2}, files={"file": ("scores.xlsx", data.getvalue())}).status_code, 400)
+        missing = BytesIO()
+        pd.DataFrame({"score": [.2]}).to_excel(missing, index=False)
+        self.assertEqual(self.client.post("/api/score-preview", data={"lower": .2, "upper": .4}, files={"file": ("scores.xlsx", missing.getvalue())}).status_code, 400)
+
     def test_provider_and_config_validation(self):
         provider = self.client.get("/api/provider")
         self.assertEqual(provider.status_code, 200)

@@ -132,11 +132,23 @@ export async function credentialAction(action: "status" | "save" | "delete", api
   return response.json();
 }
 
-export async function continueJob(jobId: string, lower: number, upper: number): Promise<JobStatus> {
+export async function continueJob(jobId: string, lower: number, upper: number, apiKey = ""): Promise<JobStatus> {
   const response = await fetch(`${API_BASE}/api/jobs/${jobId}/continue`, {
     method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({lower, upper})
+    body: JSON.stringify({lower, upper, api_key: apiKey})
   });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json();
+}
+
+export type ScoreSummary = {topic: string; total: number; decisions: Record<string, number>; sources: Record<string, number>};
+export async function scorePreview(lower: number, upper: number, jobId?: string, file?: File): Promise<ScoreSummary> {
+  const form = new FormData();
+  form.append("lower", String(lower)); form.append("upper", String(upper));
+  if (file) form.append("file", file);
+  const response = jobId
+    ? await fetch(`/api/jobs/${jobId}/summary?lower=${lower}&upper=${upper}`)
+    : await fetch("/api/score-preview", {method: "POST", body: form});
   if (!response.ok) throw new Error(await readError(response));
   return response.json();
 }
