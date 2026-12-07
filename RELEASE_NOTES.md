@@ -1,16 +1,13 @@
-# v0.1.1 — Preview
+# v0.1.2 — Windows executable preview
 
-- Separate score calibration from screening a new list using existing settings.
-- Continue reviewing a completed scoring task without downloading and uploading its workbook again.
-- Validate imported scored workbooks and restore their saved research scope.
-- Show screening decision counts and decision sources; add explanatory Excel header comments.
-- Standardize the frontend text in English and clarify step navigation.
-- Include task starring, renaming, deletion, and the updated LLM batch size.
+Windows users can now download AuthorScopeScreening.exe directly or the windows-x64 ZIP. No Python or Node.js installation is required. Double-click the executable and wait for the browser to open; keep its console window open while working.
 
-## Installation
+- Bundles the Python runtime, backend dependencies, and built frontend.
+- Saves tasks and cache under %LOCALAPPDATA%\AuthorScopeScreening, separately from the executable.
+- Opens the browser after the local service is ready; uses another local port if 8000 is busy.
+- Tests the frozen executable on Windows, including frontend/API access, multiprocessing, and Excel export, before publishing.
+- Includes the workflow and result improvements from v0.1.1.
 
-Download the attached `author-scope-screening-v0.1.1.zip` and extract it. The package includes the built frontend, so Node.js is not required. Python 3.12, a virtual environment, and dependencies from `requirements.txt` are still required. Follow README.md or README.zh-CN.md, then launch with start_web_app.command (macOS) or start_web_app.bat (Windows).
+The executable is unsigned. Internet access and a valid Model Studio API key are required for model calls. The generic source ZIP still requires Python setup; Windows users should choose the executable or windows-x64 ZIP.
 
-## Known limitation
-
-Unstarring a task whose last processing update was more than seven days ago makes it eligible for automatic deletion on the next task-list refresh. Renaming does not reset that retention timer. Download any results you need before unstarring old tasks.
+Known limitation: unstarring a task whose last processing update was over seven days ago makes it eligible for deletion on the next task-list refresh. Download needed results before unstarring old tasks.

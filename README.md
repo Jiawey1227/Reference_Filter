@@ -6,7 +6,7 @@ The application is designed for local use. It does not send invitations, evaluat
 
 ## Status
 
-This repository is preparing a `0.1.1` private preview. The public release requires organizational approval, a sensitive-content audit, and a clean Git history.
+This repository is preparing a `0.1.2` private preview. The public release requires organizational approval, a sensitive-content audit, and a clean Git history.
 
 Before changing repository visibility, run:
 
@@ -156,3 +156,7 @@ The CI workflow runs backend tests, frontend builds, and launcher checks on Wind
 ## License
 
 No open-source license has been applied yet. The repository must remain private until copyright and publication approval have been documented. After approval, the planned license is MIT.
+
+## Standalone Windows application
+
+Download `AuthorScopeScreening.exe` or extract the `windows-x64.zip` release asset and double-click the EXE. Python and Node.js are bundled; no separate installation is needed. Keep the console open while using the app. Data is stored under `%LOCALAPPDATA%\AuthorScopeScreening`. This preview is unsigned. The generic source ZIP still requires Python setup.

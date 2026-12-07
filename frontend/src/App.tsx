@@ -357,7 +357,7 @@ export function App() {
         <header className="topbar">
           <div>
             <h1>Author Scope Screening</h1>
-            <p>Upload an author list to screen research records against your scope. Local preview v0.1.1.</p>
+            <p>Upload an author list to screen research records against your scope. Local preview v0.1.2.</p>
           </div>
           <div className={`status-pill ${statusTone}`}>
             {job ? job.status : "ready"}
