@@ -6,7 +6,7 @@ The application is designed for local use. It does not send invitations, evaluat
 
 ## Status
 
-This repository is preparing a `0.1.2` private preview. The public release requires organizational approval, a sensitive-content audit, and a clean Git history.
+This repository is preparing a `0.1.3` private preview. The public release requires organizational approval, a sensitive-content audit, and a clean Git history.
 
 Before changing repository visibility, run:
 

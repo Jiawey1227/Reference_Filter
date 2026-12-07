@@ -1,4 +1,4 @@
-# v0.1.2 — Windows executable preview
+# v0.1.3 — Windows executable preview
 
 Windows users can now download AuthorScopeScreening.exe directly or the windows-x64 ZIP. No Python or Node.js installation is required. Double-click the executable and wait for the browser to open; keep its console window open while working.
 

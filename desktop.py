@@ -22,6 +22,7 @@ def smoke_worker(directory):
 def self_test():
     import tempfile
     from fastapi.testclient import TestClient
+    original_directory = Path.cwd()
     with tempfile.TemporaryDirectory() as directory:
         os.chdir(directory)
         from backend.app import app
@@ -36,6 +37,7 @@ def self_test():
             process.kill()
             process.join()
             raise RuntimeError("Bundled worker timed out")
+        os.chdir(original_directory)
         assert process.exitcode == 0 and (Path(directory) / "smoke.xlsx").exists()
     print("Standalone smoke test passed", flush=True)
 
